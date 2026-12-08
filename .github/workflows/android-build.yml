@@ -117,12 +117,20 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew --no-daemon --stacktrace assembleDebug
 
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-best-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Package build-ready project
         if: always()
         run: |
-          zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \
-            ProjectBest.zip README.md .gitignore build.gradle settings.gradle \
-            gradle.properties app/src app/build.gradle app/proguard-rules.pro \
+          zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \\
+            ProjectBest.zip README.md .gitignore build.gradle settings.gradle \\
+            gradle.properties app/src app/build.gradle app/proguard-rules.pro \\
             gradle gradlew gradlew.bat
 
       - name: Upload build-ready project
