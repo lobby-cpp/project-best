@@ -4,10 +4,16 @@ Android application source for the **Fire Cloud Bundles** app.
 
 ## Requirements
 
+- Minimum supported Android version: Android 6.0 (API 23).
+
 - Android Studio with Android SDK Platform 34 and Build Tools 34.0.0
 - JDK 17
 - Gradle 8.13 (the checked-in Gradle wrapper uses this version)
 - Android Gradle Plugin 8.12.0
+
+## Android compatibility
+
+The minimum SDK is API 23 because Firebase Realtime Database 22.0.0 requires API 23 or newer. Android 5.x devices (API 21–22) are no longer supported.
 
 ## Build
 
