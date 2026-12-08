@@ -93,8 +93,9 @@ jobs:
                       document.remove(child)
                   else:
                       seen_internet = True
+          for child in list(application):
               if child.tag == "activity" and child.get(android + "name") == ".DebugActivity":
-                  document.remove(child)
+                  application.remove(child)
 
           ET.indent(tree, space="\t")
           tree.write(manifest, encoding="utf-8", xml_declaration=False)
