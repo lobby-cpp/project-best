@@ -33,6 +33,9 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
 
       - name: Install Android SDK 34
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
@@ -116,3 +119,20 @@ jobs:
 
       - name: Assemble debug APK
         run: ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Package build-ready project
+        if: success()
+        run: |
+          zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \
+            ProjectBest.zip README.md .gitignore build.gradle settings.gradle \
+            gradle.properties app/src app/build.gradle app/proguard-rules.pro \
+            gradle gradlew gradlew.bat
+
+      - name: Upload build-ready project
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-best-build-ready
+          path: ${{ runner.temp }}/ProjectBest-build-ready.zip
+          if-no-files-found: error
+          retention-days: 14
