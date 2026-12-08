@@ -118,7 +118,7 @@ jobs:
         run: ./gradlew --no-daemon --stacktrace assembleDebug
 
       - name: Package build-ready project
-        if: success()
+        if: always()
         run: |
           zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \
             ProjectBest.zip README.md .gitignore build.gradle settings.gradle \
@@ -126,7 +126,7 @@ jobs:
             gradle gradlew gradlew.bat
 
       - name: Upload build-ready project
-        if: success()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: project-best-build-ready
