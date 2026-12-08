@@ -92,7 +92,7 @@ jobs:
               if child.tag == "activity" and child.get(android + "name") == ".DebugActivity":
                   application.remove(child)
 
-          ET.indent(tree, space="\t")
+          ET.indent(tree, space="\\t")
           tree.write(manifest, encoding="utf-8", xml_declaration=False)
           PY
           fi
@@ -128,9 +128,9 @@ jobs:
       - name: Package build-ready project
         if: always()
         run: |
-          zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \\
-            ProjectBest.zip README.md .gitignore build.gradle settings.gradle \\
-            gradle.properties app/src app/build.gradle app/proguard-rules.pro \\
+          zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \
+            ProjectBest.zip README.md .gitignore build.gradle settings.gradle \
+            gradle.properties app/src app/build.gradle app/proguard-rules.pro \
             gradle gradlew gradlew.bat
 
       - name: Upload build-ready project
