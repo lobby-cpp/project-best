@@ -13,7 +13,6 @@
 			</intent-filter>
 		</activity>
 		<activity android:name=".ServiceActivity" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" android:hardwareAccelerated="true" android:supportsPictureInPicture="true" />
-		<activity android:name=".DebugActivity" android:screenOrientation="portrait" android:theme="@style/AppTheme.DebugActivity" />
 		<provider android:name="androidx.startup.InitializationProvider" android:authorities="com.lobby.signals.androidx-startup" android:exported="false">
 			<meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
 			<meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" android:value="androidx.startup" />
