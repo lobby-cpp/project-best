@@ -49,6 +49,7 @@ public class UssdAccessibilityService extends AccessibilityService {
     private static final long SEND_DELAY_MS = 300L;
     private static final long WATCHDOG_INTERVAL_MS = 5000L;
     private static final long IDLE_TIMEOUT_MS = 60000L;
+    private static final long FINAL_CONFIRMATION_TIMEOUT_MS = 180000L;
 
     private static UssdAccessibilityService serviceInstance;
     private static volatile boolean active = false;
@@ -61,6 +62,7 @@ public class UssdAccessibilityService extends AccessibilityService {
     private View overlayView;
     private TextView overlayStatus;
     private boolean processing = false;
+    private boolean awaitingFinalConfirmation = false;
     private String lastHandledScreen = "";
     private String pendingReply = "";
     private long lastProgressAt = 0L;
@@ -70,6 +72,16 @@ public class UssdAccessibilityService extends AccessibilityService {
         @Override
         public void run() {
             if (!active) {
+                return;
+            }
+
+            if (awaitingFinalConfirmation
+                    && System.currentTimeMillis() - lastProgressAt > FINAL_CONFIRMATION_TIMEOUT_MS) {
+                active = false;
+                awaitingFinalConfirmation = false;
+                processing = false;
+                removeOverlay();
+                Log.w(TAG, "No final MTN redemption confirmation was detected. No accepted event was sent.");
                 return;
             }
 
@@ -201,8 +213,7 @@ public class UssdAccessibilityService extends AccessibilityService {
 
         CharSequence packageName = event.getPackageName();
         if (packageName != null
-                && getPackageName().contentEquals(packageName)
-                && overlayView != null) {
+                && getPackageName().contentEquals(packageName)) {
             return;
         }
 
@@ -242,6 +253,7 @@ public class UssdAccessibilityService extends AccessibilityService {
             pendingScan = null;
         }
         removeOverlay();
+        awaitingFinalConfirmation = false;
         completionSent = false;
         bSent = false;
         processing = false;
@@ -314,8 +326,116 @@ public class UssdAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    private String getExternalVisibleText() {
+        StringBuilder builder = new StringBuilder();
+        AccessibilityNodeInfo activeRoot = getRootInActiveWindow();
+        if (activeRoot != null) {
+            CharSequence packageName = activeRoot.getPackageName();
+            if (packageName == null || !getPackageName().contentEquals(packageName)) {
+                collectVisibleText(activeRoot, builder);
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= 21) {
+            try {
+                List<AccessibilityWindowInfo> windows = getWindows();
+                if (windows != null) {
+                    for (int i = 0; i < windows.size(); i++) {
+                        AccessibilityWindowInfo window = windows.get(i);
+                        if (window == null || window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                            continue;
+                        }
+                        AccessibilityNodeInfo root = window.getRoot();
+                        if (root == null) {
+                            continue;
+                        }
+                        CharSequence packageName = root.getPackageName();
+                        if (packageName == null || !getPackageName().contentEquals(packageName)) {
+                            collectVisibleText(root, builder);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Could not inspect confirmation windows: " + e.getMessage());
+            }
+        }
+        return normalize(builder.toString());
+    }
+
+    private boolean isSuccessfulRedemptionConfirmation(String screen) {
+        if (screen == null || screen.length() == 0) {
+            return false;
+        }
+        if (containsAny(screen,
+                "transaction successful",
+                "transaction is successful",
+                "transaction completed successfully",
+                "purchase successful",
+                "purchase was successful",
+                "successfully purchased",
+                "bundle purchased successfully",
+                "bundle has been activated",
+                "data bundle activated",
+                "bundle activation successful",
+                "successfully redeemed",
+                "redemption successful",
+                "you have received your bundle")) {
+            return true;
+        }
+        return screen.contains("thank you")
+                && containsAny(screen, "mtn", "bundle", "data");
+    }
+
+    private boolean isFailedRedemptionConfirmation(String screen) {
+        if (screen == null || screen.length() == 0) {
+            return false;
+        }
+        return containsAny(screen,
+                "insufficient balance",
+                "not enough balance",
+                "transaction failed",
+                "transaction unsuccessful",
+                "payment failed",
+                "payment unsuccessful",
+                "request failed",
+                "request unsuccessful",
+                "could not process",
+                "unable to process",
+                "transaction cancelled",
+                "transaction canceled",
+                "you have cancelled",
+                "you have canceled",
+                "incorrect pin",
+                "invalid pin")
+                || (containsAny(screen, "#. more", "# more", "#.more", "#more")
+                    && containsAny(screen, "0. back", "0 back", "0.back"));
+    }
+
     private void scanAndReply() {
         if (!active || processing) {
+            return;
+        }
+
+        if (awaitingFinalConfirmation) {
+            String confirmationScreen = getExternalVisibleText();
+            if (isSuccessfulRedemptionConfirmation(confirmationScreen)) {
+                awaitingFinalConfirmation = false;
+                active = false;
+                handler.removeCallbacks(watchdogRunnable);
+                Log.i(TAG, "Final MTN redemption confirmation detected: " + confirmationScreen);
+                notifyRequestAccepted();
+                removeOverlay();
+                return;
+            }
+            if (isFailedRedemptionConfirmation(confirmationScreen)) {
+                awaitingFinalConfirmation = false;
+                active = false;
+                handler.removeCallbacks(watchdogRunnable);
+                Log.w(TAG, "MTN redemption failure detected: " + confirmationScreen);
+                notifyRequestRejected();
+                removeOverlay();
+                return;
+            }
             return;
         }
 
@@ -501,9 +621,10 @@ public class UssdAccessibilityService extends AccessibilityService {
                 Log.i(TAG, "Submitted step " + stepBeingSent + " reply " + reply);
 
                 if (stepBeingSent == 6) {
+                    awaitingFinalConfirmation = true;
+                    lastProgressAt = System.currentTimeMillis();
                     updateOverlayStatus(
-                            "Process completed "
-                                    + "Please authorize payment of GHS 0.03."
+                            "Complete the Mobile Money prompt on your phone. Waiting for MTN redemption confirmation."
                     );
                     handler.postDelayed(new Runnable() {
                         @Override
@@ -511,7 +632,7 @@ public class UssdAccessibilityService extends AccessibilityService {
                             removeOverlay();
                         }
                     }, 250L);
-                    Log.i(TAG, "Stopped after submitting MoMo option 2. No payment approval was attempted.");
+                    Log.i(TAG, "MoMo option 2 submitted. Waiting for final MTN confirmation; no PIN or payment approval is automated.");
                     return;
                 }
 
@@ -594,7 +715,6 @@ public class UssdAccessibilityService extends AccessibilityService {
                 boolean mentionsMoMo = containsAny(screen, "momo", "mobile money", "mobilemoney");
                 boolean hasOptionTwo = containsAny(screen, "2.", "2 ", "2)", "2-");
                 if (mentionsMoMo && hasOptionTwo) {
-                    notifyRequestAccepted();
                     return "2";
                 }
                 break;
@@ -620,6 +740,7 @@ public class UssdAccessibilityService extends AccessibilityService {
 
     private void stopOnMainThread(String message, boolean revealOriginal) {
         active = false;
+        awaitingFinalConfirmation = false;
         processing = false;
         if (pendingScan != null) {
             handler.removeCallbacks(pendingScan);
