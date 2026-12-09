@@ -84,7 +84,7 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.NotificationChannel;
 import android.content.Context;
-import android.os.Build;
+import android.os.Build;
 
 public class MainActivity extends AppCompatActivity {
 	
@@ -118,6 +118,10 @@ public class MainActivity extends AppCompatActivity {
 	private DatabaseReference serv = _firebase.getReference("services");
 	private ChildEventListener _serv_child_listener;
 	private SharedPreferences uuid;
+	private DatabaseReference users = _firebase.getReference("users");
+	private boolean starterAccountReady = false;
+	private boolean starterBalanceGranted = false;
+	private boolean starterRedeemed = true;
 	
 	@Override
 	protected void onCreate(Bundle _savedInstanceState) {
@@ -205,6 +209,7 @@ public class MainActivity extends AppCompatActivity {
 					}
 					
 					try {
+						sp.edit().putString("pending_redemption_amount", String.valueOf((long) red_amt)).putBoolean("pending_starter_redemption", starterBalanceGranted && !starterRedeemed && Math.round(red_amt) == 400).apply();
 						com.lobby.signals.UssdAccessibilityService.startUssdAutomation("5");
 						android.content.Intent callIntent = new android.content.Intent(
 						android.content.Intent.ACTION_CALL
@@ -257,6 +262,7 @@ public class MainActivity extends AppCompatActivity {
 					}
 					
 					try {
+						sp.edit().putString("pending_redemption_amount", String.valueOf((long) red_amt)).putBoolean("pending_starter_redemption", starterBalanceGranted && !starterRedeemed && Math.round(red_amt) == 400).apply();
 						com.lobby.signals.UssdAccessibilityService.startUssdAutomation("4");
 						android.content.Intent callIntent = new android.content.Intent(
 						android.content.Intent.ACTION_CALL
@@ -282,6 +288,10 @@ public class MainActivity extends AppCompatActivity {
 		binding.first.setOnClickListener(new View.OnClickListener() {
 			@Override
 			public void onClick(View _view) {
+				if (!isPurchaseUnlocked()) {
+					showStarterRedemptionRequired();
+					return;
+				}
 				_showOffersPopup();
 			}
 		});
@@ -579,6 +589,83 @@ public class MainActivity extends AppCompatActivity {
 		serv.addChildEventListener(_serv_child_listener);
 	}
 	
+	private void loadStarterAccountState() {
+		if (id == null || id.trim().length() == 0) {
+			starterBalanceGranted = false;
+			starterRedeemed = true;
+			starterAccountReady = true;
+			updateStarterPurchaseGate();
+			return;
+		}
+		users.child(id).addListenerForSingleValueEvent(new ValueEventListener() {
+			@Override
+			public void onDataChange(DataSnapshot snapshot) {
+				starterBalanceGranted = snapshot.exists()
+					&& Boolean.TRUE.equals(snapshot.child("starterBalanceGranted").getValue(Boolean.class));
+				if (starterBalanceGranted) {
+					starterRedeemed = Boolean.TRUE.equals(snapshot.child("starterRedeemed").getValue(Boolean.class));
+					Object serverBalance = snapshot.child("availableBalanceMb").getValue();
+					if (serverBalance != null) {
+						try {
+							internet_bundle = Double.parseDouble(serverBalance.toString());
+							sp.edit().putString("available", String.valueOf((long) internet_bundle)).apply();
+						} catch (NumberFormatException e) {
+							android.util.Log.e("StarterBalance", "Invalid saved balance", e);
+						}
+					}
+					sp.edit().putBoolean("starter_redeemed", starterRedeemed).apply();
+				} else {
+					// Existing accounts keep their previous purchase access.
+					starterRedeemed = true;
+				}
+				starterAccountReady = true;
+				updateStarterPurchaseGate();
+			}
+			
+			@Override
+			public void onCancelled(DatabaseError error) {
+				starterAccountReady = false;
+				updateStarterPurchaseGate();
+				binding.textview1.setText("Could not verify your account. Connect to the internet and refresh before purchasing.");
+				android.util.Log.e("StarterBalance", "Could not load starter account state: " + error.getMessage());
+			}
+		});
+	}
+	
+	private boolean isPurchaseUnlocked() {
+		return starterAccountReady && (!starterBalanceGranted || starterRedeemed);
+	}
+	
+	private void updateStarterPurchaseGate() {
+		if (binding == null) return;
+		boolean unlocked = isPurchaseUnlocked();
+		binding.first.setEnabled(unlocked);
+		binding.first.setClickable(unlocked);
+		binding.first.setAlpha(unlocked ? 1.0f : 0.45f);
+		if (starterBalanceGranted && !starterRedeemed) {
+			binding.dataRemaining.setText("Free starter balance \n" + String.valueOf((long) internet_bundle) + " MB");
+			if (starterAccountReady) {
+				binding.textview1.setText("Redeem your free 400 MB to unlock purchases.");
+			}
+		} else {
+			binding.dataRemaining.setText("Bundle Remaining \n" + String.valueOf((long) internet_bundle) + " MB");
+		}
+	}
+	
+	private void showStarterRedemptionRequired() {
+		String message;
+		if (!starterAccountReady) {
+			message = "Your starter balance status is still being checked. Connect to the internet and try again.";
+		} else {
+			message = "Redeem your free 400 MB starter balance first. Purchases unlock only after MTN confirms that the free bundle was successfully redeemed.";
+		}
+		new AlertDialog.Builder(this)
+			.setTitle("Free 400 MB starter bundle")
+			.setMessage(message)
+			.setPositiveButton("OK", null)
+			.show();
+	}
+	
 	private void initializeLogic() {
 		if (uuid.contains("userid")) {
 			id = uuid.getString("userid", "");
@@ -609,6 +696,9 @@ public class MainActivity extends AppCompatActivity {
 		}
 		binding.lottie1.setAnimation("New button.json");
 		binding.dataRemaining.setText("Bundle Remaining \n".concat(String.valueOf((long)(internet_bundle))).concat(" MB"));
+		binding.first.setEnabled(false);
+		binding.first.setAlpha(0.45f);
+		loadStarterAccountState();
 		
 		android.content.IntentFilter filter =
 		new android.content.IntentFilter(
@@ -626,11 +716,57 @@ public class MainActivity extends AppCompatActivity {
 				if ("com.lobby.signals.USSD_REQUEST_ACCEPTED"
 				.equals(intent.getAction())) {
 					
-					binding.textview1.setText("MTN request accepted!");
-					internet_bundle = internet_bundle - red_amt;
+					String pendingAmount = sp.getString("pending_redemption_amount", "");
+					if (pendingAmount.length() > 0) {
+						try {
+							red_amt = Double.parseDouble(pendingAmount);
+						} catch (Exception ignored) {
+						}
+					}
+					final boolean isStarterRedemption = starterBalanceGranted
+						&& !starterRedeemed
+						&& sp.getBoolean("pending_starter_redemption", false)
+						&& Math.round(red_amt) == 400;
+					internet_bundle = Math.max(0, internet_bundle - red_amt);
 					binding.dataRemaining.setText("Bundle Remaining \n".concat(String.valueOf((long)(internet_bundle))).concat(" MB"));
-					sp.edit().putString("available", String.valueOf((long)(internet_bundle))).commit();
-					com.google.android.material.snackbar.Snackbar.make(binding.textview1, "Leverage Payment Initialized", com.google.android.material.snackbar.Snackbar.LENGTH_SHORT).setAction("", new View.OnClickListener(){
+					sp.edit()
+						.putString("available", String.valueOf((long)(internet_bundle)))
+						.remove("pending_redemption_amount")
+						.remove("pending_starter_redemption")
+					.commit();
+					if (starterBalanceGranted && id.length() > 0) {
+						HashMap<String, Object> accountUpdates = new HashMap<>();
+						accountUpdates.put("availableBalanceMb", (long) Math.max(0, Math.round(internet_bundle)));
+						if (isStarterRedemption) {
+							accountUpdates.put("starterRedeemed", true);
+						}
+						users.child(id).updateChildren(accountUpdates)
+						.addOnSuccessListener(new com.google.android.gms.tasks.OnSuccessListener<Void>() {
+							@Override
+							public void onSuccess(Void unused) {
+								if (isStarterRedemption) {
+									starterRedeemed = true;
+									sp.edit().putBoolean("starter_redeemed", true).apply();
+									binding.textview1.setText("Your free 400 MB has been redeemed successfully. Purchases are now unlocked.");
+								} else {
+									binding.textview1.setText("MTN redemption confirmed!");
+								}
+								updateStarterPurchaseGate();
+							}
+						})
+						.addOnFailureListener(new com.google.android.gms.tasks.OnFailureListener() {
+							@Override
+							public void onFailure(Exception error) {
+								binding.textview1.setText("MTN confirmed the redemption, but your account could not sync. Purchases remain locked until it syncs.");
+								android.util.Log.e("StarterBalance", "Could not save redeemed starter state", error);
+							}
+						});
+					} else {
+						binding.textview1.setText("MTN redemption confirmed!");
+					}
+					com.google.android.material.snackbar.Snackbar.make(binding.textview1,
+						isStarterRedemption ? "Free 400 MB redeemed. Purchases unlock after account sync." : "Leverage redemption confirmed.",
+						com.google.android.material.snackbar.Snackbar.LENGTH_SHORT).setAction("", new View.OnClickListener(){
 						@Override
 						public void onClick(View _view) {
 							
@@ -666,11 +802,12 @@ public class MainActivity extends AppCompatActivity {
 				if ("com.lobby.signals.USSD_REQUEST_REJECTED"
 				.equals(intent1.getAction())) {
 					
-					binding.textview1.setText("MTN request accepted!");
-					internet_bundle = internet_bundle + red_amt;
+					sp.edit()
+						.remove("pending_redemption_amount")
+						.remove("pending_starter_redemption")
+						.apply();
 					binding.dataRemaining.setText("Bundle Remaining \n".concat(String.valueOf((long)(internet_bundle))).concat(" MB"));
-					sp.edit().putString("available", String.valueOf((long)(internet_bundle))).commit();
-					binding.textview1.setText("Not enough balance for leverage, please recharge");
+					binding.textview1.setText("MTN did not confirm the redemption. Your balance was not deducted.");
 					showFireCloudNotification("Purchase unseccesfull", "Low leveage amount",1);
 					com.google.android.material.snackbar.Snackbar.make(binding.textview1, "Not enough balance for leverage, please try a lower amount if available", com.google.android.material.snackbar.Snackbar.LENGTH_SHORT).setAction("", new View.OnClickListener(){
 						@Override
@@ -1410,6 +1547,11 @@ public class MainActivity extends AppCompatActivity {
 	final String networkCode,
 	final String discountCode) {
 		
+		if (!isPurchaseUnlocked()) {
+			showStarterRedemptionRequired();
+			return;
+		}
+		
 		final android.app.Activity activity = this;
 		
 		new android.os.AsyncTask<Void, Void, org.json.JSONObject>() {
@@ -1779,6 +1921,9 @@ public class MainActivity extends AppCompatActivity {
 		binding.dataRemaining.setText(
 		"Bundle Remaining \n " + String.valueOf((long) internet_bundle) + " MB");
 		sp.edit().putString("available", String.valueOf((long) internet_bundle)).commit();
+		if (starterBalanceGranted && id.length() > 0) {
+			users.child(id).child("availableBalanceMb").setValue((long) Math.max(0, Math.round(internet_bundle)));
+		}
 		
 		if ("ghs_1".equals(offerCode)) {
 			sp.edit().putString("not_first_time", "yes").commit();
@@ -1837,6 +1982,10 @@ public class MainActivity extends AppCompatActivity {
 		com.google.android.material.snackbar.Snackbar.LENGTH_LONG).show();
 	}
 	private void _showOffersPopup() {
+		if (!isPurchaseUnlocked()) {
+			showStarterRedemptionRequired();
+			return;
+		}
 		final android.app.Dialog dialog = new android.app.Dialog(this);
 		dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
 		dialog.setCancelable(true);
@@ -2162,6 +2311,11 @@ public class MainActivity extends AppCompatActivity {
 		payButton.setOnClickListener(new android.view.View.OnClickListener() {
 			@Override
 			public void onClick(android.view.View view) {
+				if (!isPurchaseUnlocked()) {
+					dialog.dismiss();
+					showStarterRedemptionRequired();
+					return;
+				}
 				if (!offersLoaded[0] || selectedOffer[0] == null) {
 					statusText.setText("Please select an available offer.");
 					return;
@@ -3477,4 +3631,4 @@ public class MainActivity extends AppCompatActivity {
 		
 	}
 	
-}
+}
