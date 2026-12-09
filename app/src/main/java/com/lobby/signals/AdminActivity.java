@@ -140,12 +140,6 @@ public class AdminActivity extends AppCompatActivity {
 				final String _tag = _param1;
 				final String _response = _param2;
 				final HashMap<String, Object> _responseHeaders = _param3;
-				userid.edit().putString("userid", "FrCl-".concat(users.push().getKey().concat("-client"))).commit();
-				data = new HashMap<>();
-				data.put("admin", binding.edittext1.getText().toString().trim());
-				data.put("uid", "FrCl-".concat(users.push().getKey().concat("-client")));
-				users.child("FrCl-".concat(users.push().getKey().concat("-client"))).updateChildren(data);
-				data.clear();
 				final String enteredAdmin = binding.edittext1.getText().toString().trim();
 				
 				if (enteredAdmin.isEmpty()) {
@@ -160,11 +154,33 @@ public class AdminActivity extends AppCompatActivity {
 					@Override
 					public void onDataChange(DataSnapshot _dataSnapshot) {
 						if (_dataSnapshot.exists()) {
-							sp.edit().putString("admin", enteredAdmin).apply();
-							SketchwareUtil.showMessage(getApplicationContext(), "You are welcome to the team");
-							i.setClass(getApplicationContext(), LoadActivity.class);
-							startActivity(i);
-							finish();
+							final String newUserId = "FrCl-" + users.push().getKey() + "-client";
+							final HashMap<String, Object> newUserData = new HashMap<>();
+							newUserData.put("admin", enteredAdmin);
+							newUserData.put("uid", newUserId);
+							newUserData.put("availableBalanceMb", 400);
+							newUserData.put("starterBalanceGranted", true);
+							newUserData.put("starterRedeemed", false);
+							
+							users.child(newUserId).updateChildren(newUserData)
+							.addOnCompleteListener(new com.google.android.gms.tasks.OnCompleteListener<Void>() {
+								@Override
+								public void onComplete(com.google.android.gms.tasks.Task<Void> task) {
+									if (task.isSuccessful()) {
+										userid.edit().putString("userid", newUserId).commit();
+										sp.edit().putString("admin", enteredAdmin).apply();
+										SketchwareUtil.showMessage(getApplicationContext(), "Welcome! Your free 400 MB starter balance is ready.");
+										i.setClass(getApplicationContext(), LoadActivity.class);
+										startActivity(i);
+										finish();
+									} else {
+										SketchwareUtil.showMessage(getApplicationContext(), "Could not create your account: " + task.getException().getMessage());
+										binding.edittext1.setEnabled(true);
+										binding.materialbutton1.setEnabled(true);
+										binding.materialbutton1.setText("Activate");
+									}
+								}
+							});
 						} else {
 							binding.edittext1.setError("Please enter a valid admin");
 							binding.edittext1.setEnabled(true);
@@ -242,4 +258,4 @@ public class AdminActivity extends AppCompatActivity {
 		}
 	}
 	
-}
+}
