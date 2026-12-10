@@ -1,0 +1,162 @@
+name: Android build
+
+on:
+  push:
+    branches:
+      - build-readiness
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Materialize and build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
+
+      - name: Install Android SDK 34
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Expand uploaded archive and generate wrapper
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -f app/src/main/AndroidManifest.xml ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          import stat
+          import zipfile
+
+          root = Path.cwd().resolve()
+          archive = root / "ProjectBest.zip"
+          if not archive.is_file():
+              raise SystemExit("ProjectBest.zip is missing from the repository")
+
+          with zipfile.ZipFile(archive) as zf:
+              for info in zf.infolist():
+                  target = (root / info.filename).resolve()
+                  if target != root and root not in target.parents:
+                      raise SystemExit(f"Unsafe archive path: {info.filename}")
+                  mode = info.external_attr >> 16
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f"Archive symlinks are not allowed: {info.filename}")
+              zf.extractall(root)
+
+          manifest = root / "app/src/main/AndroidManifest.xml"
+          if not manifest.is_file():
+              raise SystemExit("Archive did not contain the Android manifest")
+
+          import xml.etree.ElementTree as ET
+          android = "{http://schemas.android.com/apk/res/android}"
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest)
+          document = tree.getroot()
+          application = document.find("application")
+          if application is None:
+              raise SystemExit("Android manifest has no application element")
+
+          application.attrib.pop(android + "name", None)
+          seen_internet = False
+          for child in list(document):
+              if child.tag == "uses-permission" and child.get(android + "name") == "android.permission.INTERNET":
+                  if seen_internet:
+                      document.remove(child)
+                  else:
+                      seen_internet = True
+          for child in list(application):
+              if child.tag == "activity" and child.get(android + "name") == ".DebugActivity":
+                  application.remove(child)
+
+          ET.indent(tree, space="\\t")
+          tree.write(manifest, encoding="utf-8", xml_declaration=False)
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          gradle_file = Path("app/build.gradle")
+          gradle_text = gradle_file.read_text(encoding="utf-8")
+          namespace = re.search(r"(?m)^[ \t]*namespace\s+([\"'][^\"']+[\"'])\s*$", gradle_text)
+          if namespace:
+              value = namespace.group(1)
+              gradle_text = re.sub(r"(?m)^[ \t]*namespace\s+[\"'][^\"']+[\"']\s*\n?", "", gradle_text)
+              android_block = re.search(r"(?m)^android\s*\{\s*\n", gradle_text)
+              if not android_block:
+                  raise SystemExit("Android Gradle block not found")
+              gradle_text = gradle_text[:android_block.end()] + f"\tnamespace {value}\n" + gradle_text[android_block.end():]
+              gradle_file.write_text(gradle_text, encoding="utf-8")
+          PY
+          fi
+
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "The checked-in Gradle 8.13 wrapper is missing."
+            exit 1
+          fi
+          chmod +x gradlew
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Materialize Android project and normalize manifest"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - name: Verify Gradle wrapper
+        run: ./gradlew --version
+
+      - name: Assemble debug APK
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Name APK for delivery
+        run: cp app/build/outputs/apk/debug/app-debug.apk Fire-Cloud-Bandle.apk
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fire-Cloud-Bandle
+          path: Fire-Cloud-Bandle.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Package build-ready project
+        if: always()
+        run: |
+          zip -qr "$RUNNER_TEMP/ProjectBest-build-ready.zip" \
+            ProjectBest.zip README.md .gitignore build.gradle settings.gradle \
+            gradle.properties app/src app/build.gradle app/proguard-rules.pro \
+            gradle gradlew gradlew.bat
+
+      - name: Upload build-ready project
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-best-build-ready
+          path: ${{ runner.temp }}/ProjectBest-build-ready.zip
+          if-no-files-found: error
+          retention-days: 14
