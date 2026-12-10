@@ -95,6 +95,22 @@ jobs:
           ET.indent(tree, space="\\t")
           tree.write(manifest, encoding="utf-8", xml_declaration=False)
           PY
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          gradle_file = Path("app/build.gradle")
+          gradle_text = gradle_file.read_text(encoding="utf-8")
+          namespace = re.search(r"(?m)^[ \t]*namespace\s+([\"'][^\"']+[\"'])\s*$", gradle_text)
+          if namespace:
+              value = namespace.group(1)
+              gradle_text = re.sub(r"(?m)^[ \t]*namespace\s+[\"'][^\"']+[\"']\s*\n?", "", gradle_text)
+              android_block = re.search(r"(?m)^android\s*\{\s*\n", gradle_text)
+              if not android_block:
+                  raise SystemExit("Android Gradle block not found")
+              gradle_text = gradle_text[:android_block.end()] + f"\tnamespace {value}\n" + gradle_text[android_block.end():]
+              gradle_file.write_text(gradle_text, encoding="utf-8")
+          PY
           fi
 
           if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
